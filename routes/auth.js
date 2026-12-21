@@ -340,6 +340,41 @@ router.delete('/pins/:id', requireMasterSession, async (req, res) => {
   }
 })
 
+// POST /api/auth/change-master-pin - change Master PIN (only allowed on Master PIN login session)
+router.post('/change-master-pin', requireMasterSession, async (req, res) => {
+  try {
+    const { currentMasterPin, newMasterPin } = req.body || {}
+    if (!currentMasterPin || !/^\d{4}$/.test(String(currentMasterPin))) {
+      return res.status(400).json({ message: 'Current Master PIN must be 4 digits' })
+    }
+    if (!newMasterPin || !/^\d{4}$/.test(String(newMasterPin))) {
+      return res.status(400).json({ message: 'New Master PIN must be exactly 4 digits' })
+    }
+    if (String(currentMasterPin) === String(newMasterPin)) {
+      return res.status(400).json({ message: 'New Master PIN must be different from current Master PIN' })
+    }
+
+    const user = await User.findOne({ isActive: true })
+    if (!user || !(await user.comparePin(String(currentMasterPin)))) {
+      return res.status(401).json({ message: 'Current Master PIN is incorrect' })
+    }
+
+    const existingTempPins = await AccessPin.find({ isActive: true })
+    for (const tp of existingTempPins) {
+      if (await tp.comparePin(String(newMasterPin))) {
+        return res.status(400).json({ message: `New Master PIN cannot match Temporary PIN "${tp.label}"` })
+      }
+    }
+
+    user.pin = String(newMasterPin)
+    await user.save()
+
+    res.json({ message: 'Master PIN changed successfully' })
+  } catch (err) {
+    res.status(500).json({ message: err.message })
+  }
+})
+
 // GET /api/auth/login-logs - fetch login audit history
 router.get('/login-logs', async (req, res) => {
   try {
