@@ -270,6 +270,28 @@ router.post('/allocate-item', async (req, res) => {
   }
 })
 
+// PUT /api/grn/:id — update GRN details (Master PIN protected on UI)
+router.put('/:id', async (req, res) => {
+  try {
+    const existing = await GRN.findById(req.params.id)
+    if (!existing) return res.status(404).json({ message: 'GRN not found' })
+
+    const { materials } = req.body
+    if (!materials || !Array.isArray(materials) || materials.length === 0) {
+      return res.status(400).json({ message: 'At least 1 material item is required' })
+    }
+
+    const updated = await GRN.findByIdAndUpdate(
+      req.params.id,
+      { $set: req.body },
+      { new: true, runValidators: true }
+    )
+    res.json(updated)
+  } catch (err) {
+    res.status(400).json({ message: err.message || 'Failed to update GRN' })
+  }
+})
+
 // DELETE /api/grn/:id — delete GRN
 router.delete('/:id', async (req, res) => {
   try {
