@@ -219,6 +219,54 @@ router.put('/:id', async (req, res) => {
   }
 })
 
+// POST /api/batch/extend-expiry — Edit or Extend Expiry Date & ESL across Batch, Product, and GRN
+router.post('/extend-expiry', async (req, res) => {
+  try {
+    const { batchNo, sku, productId, newExpiryDate, extensionReason } = req.body || {}
+    if (!newExpiryDate) {
+      return res.status(400).json({ message: 'New Expiry Date is required' })
+    }
+
+    // 1. Update Batch if matching
+    if (batchNo) {
+      await Batch.updateMany(
+        { batchNo: String(batchNo).trim() },
+        { $set: { expiryDate: newExpiryDate } }
+      ).catch(() => {})
+    }
+
+    // 2. Update Product if matching
+    const prodFilters = []
+    if (productId) prodFilters.push({ _id: productId })
+    if (sku) prodFilters.push({ sku: String(sku).trim() })
+    if (prodFilters.length > 0) {
+      await Product.updateMany(
+        { $or: prodFilters },
+        { $set: { expiryDate: newExpiryDate } }
+      ).catch(() => {})
+    }
+
+    // 3. Update GRN materials if matching batchNo or sku
+    if (batchNo || sku) {
+      const elemFilter = batchNo
+        ? { 'elem.batchNo': String(batchNo).trim() }
+        : { 'elem.sku': String(sku).trim() }
+      await GRN.updateMany(
+        batchNo ? { 'materials.batchNo': String(batchNo).trim() } : { 'materials.sku': String(sku).trim() },
+        { $set: { 'materials.$[elem].expiryDate': newExpiryDate } },
+        { arrayFilters: [elemFilter] }
+      ).catch(() => {})
+    }
+
+    res.json({
+      message: `Expiry / ESL updated to ${newExpiryDate}${extensionReason ? ` (${extensionReason})` : ''}`,
+      newExpiryDate,
+    })
+  } catch (err) {
+    res.status(500).json({ message: err.message || 'Failed to extend expiry date' })
+  }
+})
+
 // DELETE a batch from MongoDB Atlas
 router.delete('/:id', async (req, res) => {
   try {

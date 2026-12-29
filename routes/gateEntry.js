@@ -18,10 +18,10 @@ router.post('/', async (req, res) => {
   try {
     const { vehicleNumber, driverContact, challanNo, remarks, officerRemark } = req.body
 
-    // 1. Phone number validation (10 digits)
+    // 1. Phone number validation (optional, but if provided must be 10 digits)
     const cleanPhone = (driverContact || '').replace(/\D/g, '')
-    if (cleanPhone.length !== 10) {
-      return res.status(400).json({ message: 'Driver phone number must be exactly 10 digits' })
+    if (cleanPhone.length > 0 && cleanPhone.length !== 10) {
+      return res.status(400).json({ message: 'Driver phone number must be 10 digits if provided' })
     }
 
     // 2. Challan / PO validation (auto-generate fallback if omitted)
@@ -78,6 +78,31 @@ router.patch('/:id/status', async (req, res) => {
   }
 })
 
+// PUT / PATCH /api/gate-entry/:id — full edit / update
+router.put('/:id', async (req, res) => {
+  try {
+    const body = { ...req.body }
+    if (body.driverContact !== undefined) {
+      const cleanPhone = String(body.driverContact || '').replace(/\D/g, '')
+      if (cleanPhone.length > 0 && cleanPhone.length !== 10) {
+        return res.status(400).json({ message: 'Driver phone number must be 10 digits if provided' })
+      }
+      body.driverContact = cleanPhone
+    }
+    if (body.vehicleNumber) {
+      body.vehicleNumber = String(body.vehicleNumber).trim().toUpperCase()
+    }
+    if (body.officerRemark !== undefined) {
+      body.remarks = body.officerRemark
+    }
+    const entry = await GateEntry.findByIdAndUpdate(req.params.id, { $set: body }, { new: true, runValidators: true })
+    if (!entry) return res.status(404).json({ message: 'Entry not found' })
+    res.json(entry)
+  } catch (err) {
+    res.status(400).json({ message: err.message || 'Server error' })
+  }
+})
+
 // PATCH /api/gate-entry/:id — generic update
 router.patch('/:id', async (req, res) => {
   try {
@@ -111,13 +136,14 @@ router.patch('/:id/gate-out', async (req, res) => {
       const cleanChallan = (entry.challanNo || '').trim()
 
       const GRN = require('../models/GRN')
-      const grn = await GRN.findOne({
-        $or: [
-          { gateEntryId: entry._id },
-          { vehicleNo: new RegExp(`^${cleanVeh}$`, 'i') },
-          ...(cleanPo ? [{ poNo: new RegExp(`^${cleanPo}$`, 'i') }] : []),
-        ],
-      })
+      const norm = (s) => String(s || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
+      const targetVehNorm = norm(cleanVeh)
+      const allGrns = await GRN.find().sort({ createdAt: -1 })
+      const grn = allGrns.find((g) =>
+        (g.gateEntryId && String(g.gateEntryId) === String(entry._id)) ||
+        (targetVehNorm && norm(g.vehicleNo) === targetVehNorm) ||
+        (cleanPo && g.poNo && norm(g.poNo) === norm(cleanPo))
+      )
 
       if (!grn) {
         return res.status(400).json({

@@ -99,9 +99,14 @@ router.post(['/login', '/login-pin'], async (req, res) => {
     const displayUser = isMaster ? user.name : matchedTempPin.label
     const pinLabel = isMaster ? 'Master PIN (Admin)' : matchedTempPin.label
     const authMethod = isMaster ? 'Master PIN' : 'User PIN'
+    const permissions = isMaster
+      ? ['ALL']
+      : (Array.isArray(matchedTempPin.permissions) && matchedTempPin.permissions.length > 0
+          ? matchedTempPin.permissions
+          : ['ALL'])
 
     const token = jwt.sign(
-      { id: user._id, userId: user.userId, pinLabel, isMaster },
+      { id: user._id, userId: user.userId, pinLabel, isMaster, permissions },
       process.env.JWT_SECRET,
       { expiresIn: '8h' }
     )
@@ -135,6 +140,7 @@ router.post(['/login', '/login-pin'], async (req, res) => {
         authMethod,
         pinLabel,
         isMaster,
+        permissions,
         expiresAt: matchedTempPin?.expiresAt || null,
         loginTime,
       },
@@ -275,7 +281,7 @@ router.get('/pins', requireMasterSession, async (req, res) => {
 // POST /api/auth/pins - create temporary user PIN (requires Master PIN session + Master PIN)
 router.post('/pins', requireMasterSession, async (req, res) => {
   try {
-    const { masterPin, label, pin, expiryHours, expiresAt } = req.body || {}
+    const { masterPin, label, pin, expiryHours, expiresAt, permissions } = req.body || {}
     if (!masterPin) return res.status(400).json({ message: 'Master PIN is required' })
     if (!label || !label.trim()) return res.status(400).json({ message: 'User / Description name is required' })
     if (!pin || !/^\d{4}$/.test(String(pin))) {
@@ -305,10 +311,14 @@ router.post('/pins', requireMasterSession, async (req, res) => {
       resolvedExpiry = new Date(Date.now() + Number(expiryHours) * 3600 * 1000)
     }
 
+    const resolvedPermissions =
+      Array.isArray(permissions) && permissions.length > 0 ? permissions : ['ALL']
+
     const created = await AccessPin.create({
       label: label.trim(),
       pinHash: String(pin),
       expiresAt: resolvedExpiry,
+      permissions: resolvedPermissions,
       isActive: true,
       createdBy: user.name || 'Master Admin',
     })
@@ -316,6 +326,29 @@ router.post('/pins', requireMasterSession, async (req, res) => {
     const safeObj = created.toObject()
     delete safeObj.pinHash
     res.status(201).json(safeObj)
+  } catch (err) {
+    res.status(500).json({ message: err.message })
+  }
+})
+
+// PUT /api/auth/pins/:id - update temporary user PIN permissions / expiry (requires Master PIN session)
+router.put('/pins/:id', requireMasterSession, async (req, res) => {
+  try {
+    const { permissions, label } = req.body || {}
+    const updateData = {}
+    if (Array.isArray(permissions) && permissions.length > 0) {
+      updateData.permissions = permissions
+    }
+    if (label && label.trim()) {
+      updateData.label = label.trim()
+    }
+    const updated = await AccessPin.findByIdAndUpdate(
+      req.params.id,
+      { $set: updateData },
+      { new: true }
+    ).select('-pinHash')
+    if (!updated) return res.status(404).json({ message: 'PIN not found' })
+    res.json(updated)
   } catch (err) {
     res.status(500).json({ message: err.message })
   }

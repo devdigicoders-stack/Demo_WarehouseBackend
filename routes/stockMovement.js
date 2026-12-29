@@ -5,7 +5,7 @@ const Product = require('../models/Product')
 
 const router = express.Router()
 
-// Helper to find and update a cell by location code
+// Helper to find and update a cell by location code (supports -Ground/-Middle/-Upper suffixes)
 async function findCellByLocation(locationCode) {
   if (!locationCode) return { rack: null, cell: null }
 
@@ -16,7 +16,10 @@ async function findCellByLocation(locationCode) {
 
   const shadeNum = sMatch ? parseInt(sMatch[1]) : 1
   const rkNum = rkMatch ? parseInt(rkMatch[1]) : 1
-  const rNum = rMatch ? parseInt(rMatch[1]) : 1
+  let rNum = rMatch ? parseInt(rMatch[1]) : 1
+  if (/ground/i.test(locationCode)) rNum = 1
+  else if (/middle/i.test(locationCode)) rNum = 2
+  else if (/upper/i.test(locationCode)) rNum = 3
   const cNum = cMatch ? parseInt(cMatch[1]) : 1
 
   const shadeRegex = new RegExp(`SH[-_]?0?${shadeNum}$|^SH0?${shadeNum}`, 'i')
@@ -34,7 +37,9 @@ async function findCellByLocation(locationCode) {
   let cell = null
 
   if (rack && rack.cells) {
-    cell = rack.cells.find((c) => c.code === locationCode || (c.row === rNum && c.col === cNum))
+    cell =
+      rack.cells.find((c) => c.code === locationCode) ||
+      rack.cells.find((c) => c.row === rNum && c.col === cNum)
   }
 
   if (!cell && !rack) {
@@ -261,6 +266,63 @@ router.post('/swap', async (req, res) => {
   } catch (err) {
     console.error('Error swapping bins:', err)
     res.status(500).json({ message: 'Failed to swap bins', error: err.message })
+  }
+})
+
+// POST /api/stock-movement/empty — empty/clear an occupied cell
+router.post('/empty', async (req, res) => {
+  try {
+    const { locationCode, productName = '', batchNo = '', reason = 'Cell emptied / cleared', user = 'Warehouse Manager' } = req.body || {}
+    if (!locationCode) {
+      return res.status(400).json({ message: 'locationCode is required' })
+    }
+
+    let clearedQty = 0
+    let resolvedProd = productName
+    let resolvedBatch = batchNo
+
+    const { rack, cell } = await findCellByLocation(locationCode)
+    if (rack && cell) {
+      clearedQty = Number(cell.currentStock) || 0
+      if (!resolvedProd) resolvedProd = cell.productName || ''
+      if (!resolvedBatch) resolvedBatch = cell.batchNo || ''
+      cell.status = 'Empty'
+      cell.productName = ''
+      cell.batchNo = ''
+      cell.currentStock = 0
+      rack.markModified('cells')
+      await rack.save()
+    }
+
+    // Clear matching GRN material location so LocationMaster & StockMovement see the cell as Empty
+    try {
+      const GRN = require('../models/GRN')
+      await GRN.updateMany(
+        { 'materials.location': locationCode },
+        { $set: { 'materials.$[elem].location': '', 'materials.$[elem].putAwayStatus': 'Pending' } },
+        { arrayFilters: [{ 'elem.location': locationCode }] }
+      )
+    } catch (e) {}
+
+    const movement = new StockMovement({
+      type: 'Adjust',
+      productName: resolvedProd || 'Cleared Bin Stock',
+      batchNo: resolvedBatch || 'CLEARED',
+      fromLocation: locationCode,
+      toLocation: 'Emptied / Staging',
+      quantity: clearedQty || 1,
+      unit: 'Units',
+      packagingSummary: `Cell ${locationCode} emptied`,
+      reason,
+      user,
+      operator: user,
+      status: 'Completed',
+    })
+    await movement.save()
+
+    res.json({ message: `Cell ${locationCode} emptied successfully`, movement })
+  } catch (err) {
+    res.status(500).json({ message: err.message || 'Failed to empty cell' })
   }
 })
 
